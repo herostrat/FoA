@@ -61,14 +61,23 @@ impl KeySlotManager {
             crypto_controller,
         }
     }
-    /// Acquire a free key slot.
-    pub fn acquire_key_slot(&mut self) -> Option<usize> {
+    /// Acquire a free key slot from `start..end`.
+    fn acquire_key_slot_in(&mut self, start: usize, end: usize) -> Option<usize> {
         // We don't have to worry about race conditions here, since this function is sync and the
         // entire stack runs on one core.
-        (0..KEY_SLOT_COUNT).find(|i| check_bit!(self.key_slot_state, bit!(i)))
+        (start..end)
+            .find(|i| check_bit!(self.key_slot_state, bit!(i)))
             .inspect(|key_slot| {
                 self.key_slot_state &= !bit!(*key_slot) as u32;
             })
+    }
+    /// Acquire a free group key slot (`0..GROUP_KEY_SLOT_COUNT`).
+    pub fn acquire_group_key_slot(&mut self) -> Option<usize> {
+        self.acquire_key_slot_in(0, GROUP_KEY_SLOT_COUNT)
+    }
+    /// Acquire a free pairwise key slot (`GROUP_KEY_SLOT_COUNT..KEY_SLOT_COUNT`).
+    pub fn acquire_pairwise_key_slot(&mut self) -> Option<usize> {
+        self.acquire_key_slot_in(GROUP_KEY_SLOT_COUNT, KEY_SLOT_COUNT)
     }
     /// Release a key slot.
     fn release_key_slot(&mut self, key_slot: usize) {

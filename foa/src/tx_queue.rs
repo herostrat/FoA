@@ -41,7 +41,7 @@ impl RetryBehaviour {
         match self {
             Self::Drop => TxErrorBehaviour::Drop,
             Self::RetryUntil(retries) => TxErrorBehaviour::RetryUntil(*retries),
-    #[cfg(feature = "multi_rate_retry")]
+            #[cfg(feature = "multi_rate_retry")]
             Self::MultiRateRetry(rates) => TxErrorBehaviour::MultiRateRetry(rates.as_slice()),
         }
     }
@@ -100,7 +100,7 @@ struct TxQueueState {
     /// Capacity left in the queue.
     capacity: usize,
     /// Signals that a frame was enqueued.
-    /// 
+    ///
     /// This is technically not necessary, as we could also use the waker on the front slot, if it is
     /// emtpy, however calculating the front slot requires a remainder operation, which isn't exactly
     /// free. Therefore we trade four bytes for a non negligible performance improvement.
@@ -118,7 +118,7 @@ impl TxQueueState {
             }; TX_BUFFER_COUNT],
             counter: 0,
             capacity: TX_BUFFER_COUNT,
-            queue_update_waker: AtomicWaker::new()
+            queue_update_waker: AtomicWaker::new(),
         }
     }
     /// Get the index of the slot, where the next queue item should be inserted.
@@ -221,7 +221,7 @@ impl<'res> TxQueueRunner<'res> {
     fn try_receive<'a>(
         tx_queue: &'a TxQueue,
     ) -> Option<(InProgressTransmission<'a>, PendingFrame)> {
-            tx_queue.inner.lock(|rc| {
+        tx_queue.inner.lock(|rc| {
                 // We look for a pending frame at the front of the queue.
                 let mut queue_state = rc.borrow_mut();
 
@@ -269,8 +269,12 @@ impl<'res> TxQueueRunner<'res> {
     pub async fn run(&mut self) {
         loop {
             self.wait_queue_not_empty().await;
-            while let Some((in_progress_transmission, pending_frame)) = Self::try_receive(self.tx_queue) {
-                in_progress_transmission.transmit(pending_frame, &mut self.tx_endpoint).await;
+            while let Some((in_progress_transmission, pending_frame)) =
+                Self::try_receive(self.tx_queue)
+            {
+                in_progress_transmission
+                    .transmit(pending_frame, &mut self.tx_endpoint)
+                    .await;
             }
         }
     }
@@ -288,7 +292,11 @@ pub struct InProgressTransmission<'res> {
 }
 impl InProgressTransmission<'_> {
     /// Execute an active transmission.
-    pub async fn transmit(self, mut pending_frame: PendingFrame, tx_endpoint: &mut TxQueueEndpoint<'_>) {
+    pub async fn transmit(
+        self,
+        mut pending_frame: PendingFrame,
+        tx_endpoint: &mut TxQueueEndpoint<'_>,
+    ) {
         let result = tx_endpoint
             .transmit(
                 pending_frame.interface as usize,
@@ -308,7 +316,6 @@ impl InProgressTransmission<'_> {
             self.finish(TxQueueSlot::Empty);
         }
         core::mem::forget(self);
-
     }
     /// Finish the transmission, by updating the queue slot state and by calling the waker.
     fn finish(&self, new_slot_state: TxQueueSlot) {
@@ -456,14 +463,16 @@ impl<'res> TxEndpoint<'res> {
         mac_parameters: TxMacParameters,
         retry_behaviour: RetryBehaviour,
     ) -> PendingTransmission<'res> {
-        self.edca_tx_endpoints[edca_access_category.hardware_slot() - 1].enqueue_frame(PendingFrame {
-            frame: unsafe { core::mem::transmute::<TxBuffer<'res>, TxBuffer<'static>>(frame) },
-            frame_length,
-            plcp_parameters,
-            mac_parameters,
-            interface: self.interface as u8,
-            retry_behaviour,
-        })
+        self.edca_tx_endpoints[edca_access_category.hardware_slot() - 1].enqueue_frame(
+            PendingFrame {
+                frame: unsafe { core::mem::transmute::<TxBuffer<'res>, TxBuffer<'static>>(frame) },
+                frame_length,
+                plcp_parameters,
+                mac_parameters,
+                interface: self.interface as u8,
+                retry_behaviour,
+            },
+        )
     }
     /// Transmit using the beacon queue.
     ///

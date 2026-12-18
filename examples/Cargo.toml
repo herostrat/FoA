@@ -10,7 +10,6 @@ esp-hal = { workspace = true }
 esp-rtos = { version = "0.3.0", features = ["embassy"] }
 esp-backtrace = { version = "0.19.0", features = ["panic-handler", "println"] }
 esp-println = { version = "0.17.0", features = [
-    "defmt-espflash",
     "critical-section",
     "uart",
 ], default-features = false }
@@ -32,7 +31,7 @@ embassy-time = { version = "0.5.1" }
 embassy-executor = { version = "0.10.0" }
 
 foa = { path = "../foa" }
-foa_sta = { path = "../foa_sta", features = ["alloc"] }
+foa_sta = { path = "../foa_sta", features = ["alloc", "log"] }
 foa_awdl = { path = "../foa_awdl" }
 
 static_cell = "2.1.1"
@@ -69,3 +68,16 @@ esp32s2 = [
     "foa_sta/esp32s2",
     "foa_awdl/esp32s2",
 ]
+esp32s3 = [
+    "esp-hal/esp32s3",
+    "esp-rtos/esp32s3",
+    "esp-println/esp32s3",
+    "esp-backtrace/esp32s3",
+    "esp-bootloader-esp-idf/esp32s3",
+    "foa/esp32s3",
+    "foa_sta/esp32s3",
+    "foa_awdl/esp32s3",
+]
+vendor-phy = ["foa/vendor-phy", "foa_sta/vendor-phy", "foa_awdl/vendor-phy"]
+open-phy = ["foa/open-phy", "foa_sta/open-phy", "foa_awdl/open-phy"]
+libpp-stub = ["foa/libpp-stub", "foa_sta/libpp-stub", "foa_awdl/libpp-stub"]

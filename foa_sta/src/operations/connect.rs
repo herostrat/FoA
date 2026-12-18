@@ -75,9 +75,9 @@ mod private {
     use llc_rs::{EtherType, SnapLlcFrame};
 
     use crate::{
-        BSS, StaError, StaTxRx,
+        BSS, SecurityConfig, StaError, StaTxRx,
         rsn::{
-            GTK_LENGTH, PMK_LENGTH, PTK_LENGTH, SecurityAssociations,
+            GTK_MAX_LENGTH, PMK_LENGTH, PTK_LENGTH, SecurityAssociations,
             TransientKeySecurityAssociation, WPA2_PSK_AKM,
         },
         rx_router::{StaRxRouterOperation, StaRxRouterScopedOperation},
@@ -130,7 +130,11 @@ mod private {
                         rate: sta_tx_rx.phy_rate(),
                         ..Default::default()
                     },
-                    TxMacParameters::default(),
+                    TxMacParameters {
+                        override_seq_num: true,
+                        wait_for_ack: true,
+                        ..Default::default()
+                    },
                     RetryBehaviour::RetryUntil(7),
                 )
                 .wait_for_completion()
@@ -191,27 +195,54 @@ mod private {
             supplicant_nonce: &[u8; 32],
             key_replay_counter: u64,
         ) -> impl Future<Output = Result<(), StaError>> {
-            Self::send_eapol_key_frame(
-                self.sta_tx_rx,
-                bss.bssid,
-                self.connection_parameters.own_address,
-                EapolKeyFrame {
-                    key_information: KeyInformation::new()
-                        .with_is_pairwise(true)
-                        .with_key_mic(true)
-                        .with_key_descriptor_version(KeyDescriptorVersion::AesHmacSha1),
-                    key_length: 16,
-                    key_replay_counter,
-                    key_nonce: *supplicant_nonce,
-                    key_mic: [0x00u8; WPA2_PSK_AKM.key_mic_len().unwrap()].as_slice(),
-                    key_data: element_chain! {
-                        RsnElement::WPA2_PERSONAL
-                    },
-                    ..Default::default()
-                },
-                Some(kck),
-                None,
-            )
+            async move {
+                let key_information = KeyInformation::new()
+                    .with_is_pairwise(true)
+                    .with_key_mic(true)
+                    .with_key_descriptor_version(KeyDescriptorVersion::AesHmacSha1);
+                let key_mic = [0x00u8; WPA2_PSK_AKM.key_mic_len().unwrap()];
+                if matches!(bss.security_config, SecurityConfig::Wpa2TransitionMode) {
+                    Self::send_eapol_key_frame(
+                        self.sta_tx_rx,
+                        bss.bssid,
+                        self.connection_parameters.own_address,
+                        EapolKeyFrame {
+                            key_information,
+                            key_length: 16,
+                            key_replay_counter,
+                            key_nonce: *supplicant_nonce,
+                            key_mic: key_mic.as_slice(),
+                            key_data: element_chain! {
+                                RsnElement::WPA_WPA2_PERSONAL
+                            },
+                            ..Default::default()
+                        },
+                        Some(kck),
+                        None,
+                    )
+                    .await
+                } else {
+                    Self::send_eapol_key_frame(
+                        self.sta_tx_rx,
+                        bss.bssid,
+                        self.connection_parameters.own_address,
+                        EapolKeyFrame {
+                            key_information,
+                            key_length: 16,
+                            key_replay_counter,
+                            key_nonce: *supplicant_nonce,
+                            key_mic: key_mic.as_slice(),
+                            key_data: element_chain! {
+                                RsnElement::WPA2_PERSONAL
+                            },
+                            ..Default::default()
+                        },
+                        Some(kck),
+                        None,
+                    )
+                    .await
+                }
+            }
         }
         async fn process_message_3(
             router_operation: &StaRxRouterScopedOperation<'foa, 'vif, 'params>,
@@ -219,7 +250,13 @@ mod private {
             kck: &[u8; 16],
             kek: &[u8; 16],
             key_replay_counter: &mut u64,
-        ) -> TransientKeySecurityAssociation<GTK_LENGTH, false> {
+        ) -> Result<
+            (
+                TransientKeySecurityAssociation<GTK_MAX_LENGTH, false>,
+                IEEE80211CipherSuiteSelector,
+            ),
+            StaError,
+        > {
             loop {
                 let mut frame = router_operation.receive().await;
                 let eapol_key_frame = match deserialize_eapol_data_frame(
@@ -263,10 +300,25 @@ mod private {
                     );
                     continue;
                 };
-                break TransientKeySecurityAssociation::new(
-                    gtk_kde.gtk.try_into().unwrap(),
-                    gtk_kde.gtk_info.key_id(),
-                );
+                let gtk = gtk_kde.gtk;
+                let group_cipher_suite = match gtk.len() {
+                    16 => IEEE80211CipherSuiteSelector::Ccmp128,
+                    32 => IEEE80211CipherSuiteSelector::Tkip,
+                    len => {
+                        debug!("Unsupported GTK length: {}", len);
+                        return Err(StaError::FourWayHandshakeFailure);
+                    }
+                };
+                let mut key = [0u8; GTK_MAX_LENGTH];
+                key[..gtk.len()].copy_from_slice(gtk);
+                break Ok((
+                    TransientKeySecurityAssociation::new_with_len(
+                        key,
+                        gtk.len(),
+                        gtk_kde.gtk_info.key_id(),
+                    ),
+                    group_cipher_suite,
+                ));
             }
         }
         fn send_message_4(
@@ -357,14 +409,14 @@ mod private {
             // We abuse a TX buffer as a general purpose buffer here.
             let scratch_buffer = self.sta_tx_rx.tx_endpoint.alloc_tx_buf().await;
 
-            let gtk = Self::process_message_3(
+            let (gtk, group_cipher_suite) = Self::process_message_3(
                 router_operation,
                 scratch_buffer,
                 &kck,
                 &kek,
                 &mut key_replay_counter,
             )
-            .await;
+            .await?;
             debug!(
                 "Processed 4WHS message 3. GTK: {} GTK Key ID: {}",
                 HexWrapper(&gtk.key),
@@ -380,6 +432,7 @@ mod private {
                 gtksa: gtk,
                 akm_suite: WPA2_PSK_AKM,
                 cipher_suite: IEEE80211CipherSuiteSelector::Ccmp128,
+                group_cipher_suite,
             })
         }
     }
@@ -412,7 +465,11 @@ impl<'foa, 'vif, 'params> ConnectionOperation<'foa, 'vif, 'params> {
                         rate: self.sta_tx_rx.phy_rate(),
                         ..Default::default()
                     },
-                    TxMacParameters::default(),
+                    TxMacParameters {
+                        override_seq_num: true,
+                        wait_for_ack: true,
+                        ..Default::default()
+                    },
                     foa::RetryBehaviour::RetryUntil(7),
                 )
                 .wait_for_completion()
@@ -532,9 +589,15 @@ impl<'foa, 'vif, 'params> ConnectionOperation<'foa, 'vif, 'params> {
         .unwrap();
 
         if rsn_active {
-            assoc_request_frame
-                .add_element(RsnElement::WPA2_PERSONAL)
-                .unwrap();
+            if matches!(bss.security_config, SecurityConfig::Wpa2TransitionMode) {
+                assoc_request_frame
+                    .add_element(RsnElement::WPA_WPA2_PERSONAL)
+                    .unwrap();
+            } else {
+                assoc_request_frame
+                    .add_element(RsnElement::WPA2_PERSONAL)
+                    .unwrap();
+            }
         }
 
         let written = assoc_request_frame.finish(false).unwrap();
@@ -567,8 +630,12 @@ impl<'foa, 'vif, 'params> ConnectionOperation<'foa, 'vif, 'params> {
         Err(StaError::AssociationFailure(assoc_response.status_code))
     }
     fn configure_rx_filters(&self, bss: &BSS) {
-        // Here we set and enable the BSSID and RA filters.
-
+        // Here we set and enable the BSSID and RA filters. Group-addressed
+        // frames (e.g. DHCP replies) do not match the unicast RA filter, so
+        // multicast blocking must stay disabled while BSSID filtering remains.
+        self.sta_tx_rx
+            .interface_control
+            .set_filtered_address_types(true, false);
         self.sta_tx_rx.interface_control.set_filter(
             RxFilterBank::ReceiverAddress,
             *self.connection_parameters.own_address,
@@ -612,18 +679,22 @@ impl<'foa, 'vif, 'params> ConnectionOperation<'foa, 'vif, 'params> {
         let pmk_and_key_slots = if bss.security_config != SecurityConfig::Open
             && let Some(credentials) = self.connection_parameters.credentials
         {
-            let [gtk_key_slot, ptk_key_slot] = core::array::from_fn(|_| {
-                self.sta_tx_rx
-                    .interface_control
-                    .acquire_key_slot()
-                    .ok_or(StaError::NoKeySlotsAvailable)
-            });
+            let gtk_key_slot = self
+                .sta_tx_rx
+                .interface_control
+                .acquire_group_key_slot()
+                .ok_or(StaError::NoKeySlotsAvailable)?;
+            let ptk_key_slot = self
+                .sta_tx_rx
+                .interface_control
+                .acquire_pairwise_key_slot()
+                .ok_or(StaError::NoKeySlotsAvailable)?;
             let mut pmk = [0u8; crate::rsn::PMK_LENGTH];
             if credentials.pmk(&mut pmk, bss.ssid.as_str()).is_err() {
                 debug!("Invalid PSK length.");
                 return Err(StaError::InvalidPskLength);
             }
-            Some((pmk, gtk_key_slot?, ptk_key_slot?))
+            Some((pmk, gtk_key_slot, ptk_key_slot))
         } else {
             None
         };

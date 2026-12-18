@@ -20,15 +20,18 @@ pub const WPA2_PSK_AKM: IEEE80211AkmType = IEEE80211AkmType::Psk;
 pub const PTK_LENGTH: usize = WPA2_PSK_AKM.kck_len().unwrap()
     + WPA2_PSK_AKM.kek_len().unwrap()
     + IEEE80211CipherSuiteSelector::Ccmp128.tk_len().unwrap();
-pub const GTK_LENGTH: usize = IEEE80211CipherSuiteSelector::Ccmp128.tk_len().unwrap();
+/// Maximum group temporal key length (TKIP is 32 bytes, CCMP is 16 bytes).
+pub const GTK_MAX_LENGTH: usize = 32;
 
 #[derive(Debug)]
 /// A transient key security association.
 ///
 /// Currently this is only meant for GTKSA's and PTKSA's
 pub(crate) struct TransientKeySecurityAssociation<const N: usize, const IS_PAIRWISE: bool> {
-    /// The cryptographic key of this TKSA.
+    /// The cryptographic key of this TKSA (unused trailing bytes zeroed for group keys).
     pub key: [u8; N],
+    /// Number of valid key bytes in `key`.
+    pub key_len: usize,
     /// The ID of the key.
     pub key_id: u8,
     /// The replay counter tracks the last packet number received from the STA, with which this
@@ -43,6 +46,17 @@ impl<const N: usize, const IS_PAIRWISE: bool> TransientKeySecurityAssociation<N,
     pub const fn new(key: [u8; N], key_id: u8) -> Self {
         Self {
             key,
+            key_len: N,
+            key_id,
+            replay_counter: AtomicU64::new(0),
+            packet_number: AtomicU64::new(1),
+        }
+    }
+    /// Create a TKSA whose key occupies only the first `key_len` bytes of `key`.
+    pub const fn new_with_len(key: [u8; N], key_len: usize, key_id: u8) -> Self {
+        Self {
+            key,
+            key_len,
             key_id,
             replay_counter: AtomicU64::new(0),
             packet_number: AtomicU64::new(1),
@@ -57,7 +71,7 @@ impl<const N: usize, const IS_PAIRWISE: bool> TransientKeySecurityAssociation<N,
         if IS_PAIRWISE {
             partition_ptk(&self.key, akm_suite, cipher_suite).unwrap().2
         } else {
-            self.key.as_slice()
+            &self.key[..self.key_len]
         }
     }
     /// Get the next TX packet number for this TKSA.
@@ -87,11 +101,13 @@ pub(crate) struct SecurityAssociations {
     /// The pairwise transient key.
     pub ptksa: TransientKeySecurityAssociation<PTK_LENGTH, true>,
     /// The group transient key.
-    pub gtksa: TransientKeySecurityAssociation<GTK_LENGTH, false>,
+    pub gtksa: TransientKeySecurityAssociation<GTK_MAX_LENGTH, false>,
     /// The Authentication and Key Management Suite.
     pub akm_suite: IEEE80211AkmType,
-    /// The cipher suite.
+    /// The pairwise cipher suite.
     pub cipher_suite: IEEE80211CipherSuiteSelector,
+    /// The group cipher suite (CCMP or TKIP in WPA2 transition mode).
+    pub group_cipher_suite: IEEE80211CipherSuiteSelector,
 }
 impl SecurityAssociations {
     pub fn pairwise_temporal_key(&self) -> &[u8] {
@@ -146,33 +162,54 @@ impl<'foa> CryptoState<'foa> {
     }
     */
     fn update_key_slot(&mut self, group: bool, bssid: [u8; 6]) {
-        let (key_slot, tk, key_id, key_type) = if group {
-            (
-                &mut self.gtk_key_slot,
-                self.security_associations.group_temporal_key(),
-                self.security_associations.gtksa.key_id,
-                KeyType::Group,
-            )
+        if group {
+            let key_len = self.security_associations.gtksa.key_len;
+            let key_id = self.security_associations.gtksa.key_id;
+            let cipher = self.security_associations.group_cipher_suite;
+            let mut key = [0u8; GTK_MAX_LENGTH];
+            key[..key_len].copy_from_slice(self.security_associations.group_temporal_key());
+            let tk = &key[..key_len];
+            debug!("GTK ({} bytes, {:?}): {}", key_len, cipher, HexWrapper(tk));
+            let parameters = match (cipher, tk) {
+                (IEEE80211CipherSuiteSelector::Ccmp128, tk) if tk.len() == 16 => {
+                    let key: &[u8; 16] = tk.try_into().expect("CCMP GTK is 16 bytes");
+                    CipherParameters::Ccmp(AesCipherParameters {
+                        key: MultiLengthKey::Short(key),
+                        key_type: KeyType::Group,
+                        mfp_enabled: false,
+                        spp_enabled: false,
+                    })
+                }
+                (IEEE80211CipherSuiteSelector::Tkip, tk) if tk.len() == 32 => {
+                    let key: &[u8; 32] = tk.try_into().expect("TKIP GTK is 32 bytes");
+                    CipherParameters::Tkip(key, KeyType::Group)
+                }
+                _ => {
+                    debug!("Unsupported group cipher/key length; GTK not installed");
+                    return;
+                }
+            };
+            self.gtk_key_slot
+                .set_key(key_id, bssid, parameters)
+                .unwrap();
         } else {
-            (
-                &mut self.ptk_key_slot,
-                self.security_associations.pairwise_temporal_key(),
-                self.security_associations.ptksa.key_id,
-                KeyType::Pairwise,
-            )
-        };
-        debug!("TK: {}", HexWrapper(tk));
-        key_slot
-            .set_key(
-                key_id,
-                bssid,
-                CipherParameters::Ccmp(AesCipherParameters {
-                    key: MultiLengthKey::Short(tk.try_into().unwrap()),
-                    key_type,
-                    mfp_enabled: false,
-                    spp_enabled: false,
-                }),
-            )
-            .unwrap();
+            let key_len = self.security_associations.ptksa.key_len;
+            let key_id = self.security_associations.ptksa.key_id;
+            let tk = self.security_associations.pairwise_temporal_key();
+            debug!("PTK ({} bytes): {}", key_len, HexWrapper(tk));
+            let key: &[u8; 16] = tk.try_into().expect("CCMP pairwise TK is 16 bytes");
+            self.ptk_key_slot
+                .set_key(
+                    key_id,
+                    bssid,
+                    CipherParameters::Ccmp(AesCipherParameters {
+                        key: MultiLengthKey::Short(key),
+                        key_type: KeyType::Pairwise,
+                        mfp_enabled: false,
+                        spp_enabled: false,
+                    }),
+                )
+                .unwrap();
+        }
     }
 }

@@ -28,3 +28,20 @@ macro_rules! mk_static {
         x
     }};
 }
+
+/// Like [mk_static], but returns a `Pin<&'static mut T>`.
+///
+/// Use this for `!Unpin` values that have to stay at a stable address after they were
+/// initialized, like `foa::FoAResources`. The value is moved into the static cell once,
+/// before it is pinned.
+#[macro_export]
+macro_rules! mk_static_pin {
+    ($t:ty,$val:expr) => {{
+        static STATIC_CELL: static_cell::StaticCell<$t> = static_cell::StaticCell::new();
+        #[deny(unused_attributes)]
+        let x = STATIC_CELL.init_with(|| ($val));
+        // `STATIC_CELL` is a static, so `x` has a stable address for the rest of the
+        // program and is never moved again.
+        core::pin::Pin::static_mut(x)
+    }};
+}

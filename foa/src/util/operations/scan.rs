@@ -121,7 +121,7 @@ pub async fn scan<'foa, 'vif, 'params, Operation: HasScanOperation, Res>(
                 break;
             }
         }
-        if !continuous {
+        if !continuous || res.is_some() {
             break;
         }
     }

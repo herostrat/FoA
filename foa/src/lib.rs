@@ -26,7 +26,7 @@
 //! A simple STA mode interface is implemented in [foa_sta](https://github.com/esp32-open-mac/FoA/tree/main/foa_sta).
 //! For details on the supported features, please check the documentation of `foa_sta`.
 
-use core::{array, mem, sync::atomic::Ordering};
+use core::{array, marker::PhantomPinned, mem, pin::Pin, sync::atomic::Ordering};
 
 use embassy_sync::{
     blocking_mutex::raw::NoopRawMutex,
@@ -121,6 +121,14 @@ impl Drop for RxEndpoint<'_, '_> {
 }
 
 /// The resources required by the WiFi stack.
+///
+/// # Pinning
+///
+/// These resources contain [WiFiResources], which is `!Unpin`: after initialization the
+/// Wi-Fi driver keeps DMA pointers into it. `FoAResources` is therefore `!Unpin` as well and
+/// [init] only accepts a `Pin<&mut Self>`. Before initialization the value may be moved
+/// freely, for example into a `StaticCell`; afterwards it has to stay at the same address
+/// until it is dropped.
 pub struct FoAResources {
     /// Resources for the Wi-Fi driver.
     wifi_resources: WiFiResources<RX_BUFFER_COUNT>,
@@ -149,6 +157,9 @@ pub struct FoAResources {
     tx_buffers: [[u8; TX_BUFFER_SIZE]; TX_BUFFER_COUNT],
     /// The aforementioned TX buffer manager.
     tx_buffer_manager: Option<TxBufferManager<'static>>,
+
+    /// Makes the struct `!Unpin`; the Wi-Fi resources must not move after [init].
+    _pin: PhantomPinned,
 }
 impl FoAResources {
     /// Create new stack resources.
@@ -167,6 +178,7 @@ impl FoAResources {
             beacon_tx_queue: None,
             tx_buffers: [[0u8; TX_BUFFER_SIZE]; TX_BUFFER_COUNT],
             tx_buffer_manager: None,
+            _pin: PhantomPinned,
         }
     }
 }
@@ -224,10 +236,18 @@ impl<'res> VirtualInterface<'res> {
 
 /// Initialise FoA.
 pub fn init<'res>(
-    resources: &'res mut FoAResources,
+    resources: Pin<&'res mut FoAResources>,
     wifi: WIFI<'res>,
 ) -> ([VirtualInterface<'res>; INTERFACE_COUNT], FoARunner<'res>) {
-    let wifi = WiFi::new(wifi, &mut resources.wifi_resources);
+    // SAFETY: We never move out of `resources`; its fields are only initialized or borrowed
+    // in place. `FoAResources` is `!Unpin` (see its documentation) and the caller keeps it
+    // pinned for at least as long as the returned values live.
+    let resources = unsafe { resources.get_unchecked_mut() };
+    // SAFETY: `wifi_resources` is a field of the pinned `resources`, which is never moved
+    // again. `FoAResources` has no `Drop` implementation that could move the field out.
+    let wifi = WiFi::new(wifi, unsafe {
+        Pin::new_unchecked(&mut resources.wifi_resources)
+    });
 
     let SplitDriverComponents {
         rx_interface_controllers,

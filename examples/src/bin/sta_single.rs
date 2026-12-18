@@ -12,7 +12,7 @@ use log::info;
 
 use esp_hal::{interrupt::software::SoftwareInterruptControl, rng::Rng, timer::timg::TimerGroup};
 
-use examples::{get_credentials, get_embassy_net_config, mk_static};
+use examples::{get_credentials, get_embassy_net_config, mk_static, mk_static_pin};
 use foa::{FoAResources, FoARunner, VirtualInterface};
 use foa_sta::{ConnectionConfig, StaNetDevice, StaResources, StaRunner};
 
@@ -39,7 +39,7 @@ async fn main(spawner: Spawner) {
     esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
     examples::init();
 
-    let stack_resources = mk_static!(FoAResources, FoAResources::new());
+    let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());
     let ([sta_vif, ..], foa_runner) = foa::init(stack_resources, peripherals.WIFI);
     spawner.spawn(foa_task(foa_runner).unwrap());
 

@@ -6,7 +6,7 @@ use log::info;
 
 use esp_hal::{interrupt::software::SoftwareInterruptControl, timer::timg::TimerGroup};
 
-use examples::{get_credentials, mk_static};
+use examples::{get_credentials, mk_static, mk_static_pin};
 use foa::{FoAResources, FoARunner, VirtualInterface};
 use foa_sta::{StaResources, StaRunner};
 
@@ -28,7 +28,7 @@ async fn main(spawner: Spawner) {
     let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
     esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
 
-    let stack_resources = mk_static!(FoAResources, FoAResources::new());
+    let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());
     let ([sta_vif, ..], foa_runner) = foa::init(stack_resources, peripherals.WIFI);
     spawner.spawn(foa_task(foa_runner).unwrap());
 

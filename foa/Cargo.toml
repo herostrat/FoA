@@ -17,7 +17,7 @@ embassy-time = { workspace = true }
 esp-hal = { workspace = true }
 esp-config = { workspace = true }
 
-esp-wifi-hal = "0.3.1"
+esp-wifi-hal = { version = "0.3.3", path = "../../esp-wifi-hal/esp-wifi-hal", default-features = false }
 static_cell = "2.1.1"
 critical-section = "1.2.0"
 portable-atomic = { workspace = true }
@@ -43,5 +43,10 @@ defmt = [
     "esp-hal/defmt",
 ]
 
-esp32 = ["esp-hal/esp32", "esp-wifi-hal/esp32"]
-esp32s2 = ["esp-hal/esp32s2", "esp-wifi-hal/esp32s2"]
+esp32 = ["esp-hal/esp32", "esp-wifi-hal/esp32", "esp-wifi-hal/vendor-phy"]
+esp32s2 = ["esp-hal/esp32s2", "esp-wifi-hal/esp32s2", "esp-wifi-hal/vendor-phy"]
+esp32s3 = ["esp-hal/esp32s3", "esp-wifi-hal/esp32s3"]
+# PHY provider selection for ESP32-S3 (choose exactly one).
+vendor-phy = ["esp-wifi-hal/vendor-phy"]
+open-phy = ["esp-wifi-hal/open-phy"]
+libpp-stub = ["esp-wifi-hal/libpp-stub"]

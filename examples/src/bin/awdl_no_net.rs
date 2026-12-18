@@ -3,7 +3,7 @@
 
 use embassy_executor::Spawner;
 use esp_hal::{interrupt::software::SoftwareInterruptControl, timer::timg::TimerGroup};
-use examples::mk_static;
+use examples::{mk_static, mk_static_pin};
 use foa::{FoAResources, FoARunner, VirtualInterface};
 use foa_awdl::{AwdlResources, AwdlRunner};
 
@@ -24,7 +24,7 @@ async fn main(spawner: Spawner) {
     let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
     esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
 
-    let foa_resources = mk_static!(FoAResources, FoAResources::new());
+    let foa_resources = mk_static_pin!(FoAResources, FoAResources::new());
     let ([awdl_vif, ..], foa_runner) = foa::init(foa_resources, peripherals.WIFI);
     spawner.spawn(foa_task(foa_runner).unwrap());
     let awdl_vif = mk_static!(VirtualInterface<'static>, awdl_vif);

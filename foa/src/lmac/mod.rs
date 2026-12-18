@@ -440,12 +440,12 @@ impl<'res> LMacInterfaceControl<'res> {
         base_mac[5] += self.interface() as u8;
         base_mac
     }
-    /// Attempt to acquire a key slot.
-    pub fn acquire_key_slot(&self) -> Option<KeySlot<'res>> {
+    fn acquire_key_slot_with(
+        &self,
+        acquire: impl FnOnce(&mut KeySlotManager) -> Option<usize>,
+    ) -> Option<KeySlot<'res>> {
         self.shared_state.key_slot_manager.lock(|ref_cell| {
-            ref_cell
-                .borrow_mut()
-                .acquire_key_slot()
+            acquire(&mut ref_cell.borrow_mut())
                 .inspect(|key_slot| {
                     debug!(
                         "Key Slot {} was acquired by interface {}.",
@@ -459,6 +459,14 @@ impl<'res> LMacInterfaceControl<'res> {
                     interface: self.interface() as u8,
                 })
         })
+    }
+    /// Attempt to acquire a group key slot.
+    pub fn acquire_group_key_slot(&self) -> Option<KeySlot<'res>> {
+        self.acquire_key_slot_with(KeySlotManager::acquire_group_key_slot)
+    }
+    /// Attempt to acquire a pairwise key slot.
+    pub fn acquire_pairwise_key_slot(&self) -> Option<KeySlot<'res>> {
+        self.acquire_key_slot_with(KeySlotManager::acquire_pairwise_key_slot)
     }
 }
 impl<'res> Deref for LMacInterfaceControl<'res> {

@@ -92,7 +92,9 @@ async fn main(spawner: Spawner) {
     let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
     esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
     let foa_resources = Box::new(FoAResources::new());
-    let ([vif_0, vif_1, ..], foa_runner) = foa::init(Box::leak(foa_resources), peripherals.WIFI);
+    // The leaked allocation lives for the rest of the program and is never moved.
+    let foa_resources = core::pin::Pin::static_mut(Box::leak(foa_resources));
+    let ([vif_0, vif_1, ..], foa_runner) = foa::init(foa_resources, peripherals.WIFI);
     spawner.spawn(foa_task(foa_runner).unwrap());
 
     let mut stas = [vif_0, vif_1].map(|vif| {

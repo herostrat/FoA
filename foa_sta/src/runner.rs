@@ -21,6 +21,7 @@ use ieee80211::{
     data_frame::{
         DataFrame, DataFrameReadPayload, PotentiallyWrappedPayload, header::DataFrameHeader,
     },
+    elements::rsn::IEEE80211CipherSuiteSelector,
     mac_parser::MACAddress,
     match_frames,
     mgmt_frame::{BeaconFrame, DeauthenticationFrame},
@@ -182,12 +183,10 @@ impl ConnectionRunner<'_, '_> {
             cfg_select! {
                 feature = "rsn" => {
                     let tx_crypto_info = sta_tx_rx.map_crypto_state(|crypto_state| {
+                        let ptksa = &crypto_state.security_associations.ptksa;
                         (
-                            crypto_state
-                                .security_associations
-                                .ptksa
-                                .next_packet_number(),
-                            crypto_state.security_associations.ptksa.key_id,
+                            ptksa.next_packet_number(),
+                            ptksa.key_id,
                             crypto_state.ptk_key_slot.key_slot(),
                         )
                     });
@@ -195,7 +194,6 @@ impl ConnectionRunner<'_, '_> {
                 _ => {
                     let tx_crypto_info = None::<(u64, u8, usize)>;
                 }
-
             }
             let Some((written, key_slot)) =
                 (if let Some((new_packet_number, key_id, key_slot)) = tx_crypto_info {
@@ -226,6 +224,7 @@ impl ConnectionRunner<'_, '_> {
                 TxMacParameters {
                     key_slot_index: key_slot,
                     wait_for_ack: true,
+                    override_seq_num: true,
                     ..Default::default()
                 },
                 RetryBehaviour::RetryUntil(7),
@@ -300,25 +299,33 @@ impl RoutingRunner<'_, '_> {
             PotentiallyWrappedPayload::Unwrapped(payload) => Some(payload),
             PotentiallyWrappedPayload::CryptoWrapped(crypto_wrapper) => {
                 #[cfg(feature = "rsn")]
-                return self
-                    .sta_tx_rx
-                    .map_crypto_state(|crypto_state| {
-                        let security_associations = &crypto_state.security_associations;
-                        let packet_number = crypto_wrapper.crypto_header.packet_number();
-                        let packet_number_valid = if is_group {
-                            security_associations
-                                .gtksa
-                                .update_and_validate_replay_counter(packet_number)
-                        } else {
-                            security_associations
-                                .ptksa
-                                .update_and_validate_replay_counter(packet_number)
-                        };
-                        packet_number_valid.then_some(crypto_wrapper.payload)
-                    })
-                    .flatten();
+                {
+                    return self
+                        .sta_tx_rx
+                        .map_crypto_state(|crypto_state| {
+                            let security_associations = &crypto_state.security_associations;
+                            let packet_number = crypto_wrapper.crypto_header.packet_number();
+                            let packet_number_valid = if is_group {
+                                security_associations
+                                    .gtksa
+                                    .update_and_validate_replay_counter(packet_number)
+                            } else {
+                                security_associations
+                                    .ptksa
+                                    .update_and_validate_replay_counter(packet_number)
+                            };
+                            if !packet_number_valid {
+                                debug!("RX replay reject group={} pn={}", is_group, packet_number);
+                            }
+                            packet_number_valid.then_some(crypto_wrapper.payload)
+                        })
+                        .flatten();
+                }
                 #[cfg(not(feature = "rsn"))]
-                return None;
+                {
+                    debug!("RX crypto frame but rsn feature disabled.");
+                    None
+                }
             }
         }
     }
@@ -355,16 +362,83 @@ impl RoutingRunner<'_, '_> {
         self.rx_runner.rx_done(written);
         Some(())
     }
+    /// Decrypt-check and unwrap a protected group TKIP payload.
+    ///
+    /// The hardware decrypts the payload, but the TKIP IV header uses a
+    /// different TSC byte order from the CCMP header parsed by
+    /// `ieee80211::CryptoHeader`, so extract and validate TSC explicitly.
+    #[cfg(feature = "rsn")]
+    fn unwrap_tkip_group<'a>(&self, raw: &'a [u8]) -> Option<DataFrameReadPayload<'a>> {
+        let header = raw.get(..8)?;
+        if header[3] & 0x20 == 0 {
+            return None;
+        }
+        let key_id = header[3] >> 6;
+        let tsc = u64::from(header[2])
+            | (u64::from(header[0]) << 8)
+            | (u64::from(header[4]) << 16)
+            | (u64::from(header[5]) << 24)
+            | (u64::from(header[6]) << 32)
+            | (u64::from(header[7]) << 40);
+        let valid = self
+            .sta_tx_rx
+            .map_crypto_state(|crypto_state| {
+                let group = &crypto_state.security_associations.gtksa;
+                group.key_id == key_id
+                    && crypto_state.security_associations.group_cipher_suite
+                        == IEEE80211CipherSuiteSelector::Tkip
+                    && group.update_and_validate_replay_counter(tsc)
+            })
+            .unwrap_or(false);
+        if !valid {
+            debug!("Dropping TKIP group frame with invalid key/TSC.");
+            return None;
+        }
+        Some(DataFrameReadPayload::Single(&raw[8..]))
+    }
     /// Forward a received data frame to higher layers.
     fn handle_data_rx(&mut self, data_frame: DataFrame<'_, &[u8]>) -> Option<()> {
         let destination_address = data_frame.header.destination_address()?;
         let source_address = data_frame.header.source_address()?;
-        let Some(payload) = self.process_potentially_wrapped_payload(
-            destination_address.is_multicast(),
-            data_frame.potentially_wrapped_payload(Some(MicState::NotPresent))?,
-        ) else {
-            info!("Dropping MSDU.");
+        let bssid = self
+            .sta_tx_rx
+            .connection_state
+            .map_connection_info(|connection_info| connection_info.bss.bssid)?;
+        if data_frame.header.transmitter_address() != &bssid {
             return None;
+        }
+        let is_group = destination_address.is_multicast();
+        let payload = if is_group && data_frame.header.fcf_flags.protected() {
+            #[cfg(feature = "rsn")]
+            {
+                let is_tkip_group = self
+                    .sta_tx_rx
+                    .map_crypto_state(|crypto_state| {
+                        crypto_state.security_associations.group_cipher_suite
+                            == IEEE80211CipherSuiteSelector::Tkip
+                    })
+                    .unwrap_or(false);
+                if is_tkip_group {
+                    self.unwrap_tkip_group(data_frame.payload?)?
+                } else {
+                    self.process_potentially_wrapped_payload(
+                        is_group,
+                        data_frame.potentially_wrapped_payload(Some(MicState::NotPresent))?,
+                    )?
+                }
+            }
+            #[cfg(not(feature = "rsn"))]
+            {
+                self.process_potentially_wrapped_payload(
+                    is_group,
+                    data_frame.potentially_wrapped_payload(Some(MicState::NotPresent))?,
+                )?
+            }
+        } else {
+            self.process_potentially_wrapped_payload(
+                is_group,
+                data_frame.potentially_wrapped_payload(Some(MicState::NotPresent))?,
+            )?
         };
         match payload {
             DataFrameReadPayload::Single(payload) => {
