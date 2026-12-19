@@ -7,7 +7,7 @@ use embassy_executor::Spawner;
 use embassy_time::{Duration, Timer, with_timeout};
 use esp_println::println;
 
-use esp_hal::{interrupt::software::SoftwareInterruptControl, timer::timg::TimerGroup};
+use esp_hal::timer::timg::TimerGroup;
 
 struct PrintLogger;
 impl log::Log for PrintLogger {
@@ -42,8 +42,7 @@ async fn main(spawner: Spawner) {
     log::set_max_level(log::LevelFilter::Debug);
     let peripherals = esp_hal::init(esp_hal::Config::default());
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
+    esp_rtos::start(timg0.timer0);
     examples::init();
 
     let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());

@@ -7,9 +7,9 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 esp-hal = { workspace = true }
-esp-rtos = { version = "0.3.0", features = ["embassy"] }
-esp-backtrace = { version = "0.19.0", features = ["panic-handler", "println"] }
-esp-println = { version = "0.17.0", features = [
+esp-rtos = { version = "0.5.0", features = ["embassy"] }
+esp-backtrace = { version = "0.21.0", features = ["panic-handler", "log-04"] }
+esp-println = { version = "0.19.0", features = [
     "critical-section",
     "uart",
 ], default-features = false }
@@ -41,8 +41,8 @@ embedded-io-async = "0.7.0"
 reqwless = { version = "0.14.0", default-features = false }
 # esp-mbedtls = { git = "https://github.com/esp-rs/esp-mbedtls.git", default-features = false,  }
 embedded-io = "0.7.1"
-esp-alloc = "0.10.0"
-esp-bootloader-esp-idf = { version = "0.5.0", features = ["esp-rom-sys"] }
+esp-alloc = "0.12.0"
+esp-bootloader-esp-idf = { version = "0.7.0", features = ["esp-rom-sys"] }
 embassy-sync = "0.8.0"
 log.workspace = true
 
@@ -53,6 +53,7 @@ esp32 = [
     "esp-rtos/esp32",
     "esp-println/esp32",
     "esp-backtrace/esp32",
+    "esp-alloc/esp32",
     "esp-bootloader-esp-idf/esp32",
     "foa/esp32",
     "foa_sta/esp32",
@@ -64,6 +65,7 @@ esp32s2 = [
     "esp-println/esp32s2",
     "esp-bootloader-esp-idf/esp32s2",
     "esp-backtrace/esp32s2",
+    "esp-alloc/esp32s2",
     "foa/esp32s2",
     "foa_sta/esp32s2",
     "foa_awdl/esp32s2",
@@ -73,6 +75,7 @@ esp32s3 = [
     "esp-rtos/esp32s3",
     "esp-println/esp32s3",
     "esp-backtrace/esp32s3",
+    "esp-alloc/esp32s3",
     "esp-bootloader-esp-idf/esp32s3",
     "foa/esp32s3",
     "foa_sta/esp32s3",

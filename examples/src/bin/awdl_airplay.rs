@@ -12,7 +12,7 @@ use embassy_net::{
 };
 use embassy_time::Timer;
 use esp_alloc::heap_allocator;
-use esp_hal::{interrupt::software::SoftwareInterruptControl, timer::timg::TimerGroup};
+use esp_hal::timer::timg::TimerGroup;
 use examples::{mk_static, mk_static_pin};
 use foa::{FoAResources, FoARunner, VirtualInterface};
 use foa_awdl::{AwdlEvent, AwdlNetDevice, AwdlResources, AwdlRunner};
@@ -37,8 +37,7 @@ async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
+    esp_rtos::start(timg0.timer0);
 
     let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());
     let ([awdl_vif, ..], foa_runner) = foa::init(stack_resources, peripherals.WIFI);

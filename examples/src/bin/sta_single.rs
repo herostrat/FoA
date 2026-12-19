@@ -10,7 +10,7 @@ use embassy_net::{
 use embassy_time::Timer;
 use log::info;
 
-use esp_hal::{interrupt::software::SoftwareInterruptControl, rng::Rng, timer::timg::TimerGroup};
+use esp_hal::{rng::Rng, timer::timg::TimerGroup};
 
 use examples::{get_credentials, get_embassy_net_config, mk_static, mk_static_pin};
 use foa::{FoAResources, FoARunner, VirtualInterface};
@@ -35,8 +35,7 @@ async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
+    esp_rtos::start(timg0.timer0);
     examples::init();
 
     let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());

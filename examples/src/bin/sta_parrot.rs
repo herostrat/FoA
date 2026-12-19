@@ -11,7 +11,6 @@ use embedded_io_async::Read;
 use esp_hal::{
     Async,
     clock::CpuClock,
-    interrupt::software::SoftwareInterruptControl,
     timer::timg::TimerGroup,
     uart::{self, Uart},
 };
@@ -40,8 +39,7 @@ async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
+    esp_rtos::start(timg0.timer0);
 
     let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());
     let ([sta_vif, ..], foa_runner) = foa::init(stack_resources, peripherals.WIFI);

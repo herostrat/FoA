@@ -5,9 +5,7 @@ use alloc::collections::btree_map::BTreeMap;
 use embassy_executor::Spawner;
 use esp_println::println;
 
-use esp_hal::{
-    clock::CpuClock, interrupt::software::SoftwareInterruptControl, timer::timg::TimerGroup,
-};
+use esp_hal::{clock::CpuClock, timer::timg::TimerGroup};
 
 use examples::{mk_static, mk_static_pin};
 use foa::{FoAResources, FoARunner, VirtualInterface};
@@ -30,8 +28,7 @@ async fn main(spawner: Spawner) {
     let peripherals = esp_hal::init(config);
 
     let timg0 = TimerGroup::new(peripherals.TIMG0);
-    let sw_interrupt = SoftwareInterruptControl::new(peripherals.SW_INTERRUPT);
-    esp_rtos::start(timg0.timer0, sw_interrupt.software_interrupt0);
+    esp_rtos::start(timg0.timer0);
     examples::init();
 
     let stack_resources = mk_static_pin!(FoAResources, FoAResources::new());
